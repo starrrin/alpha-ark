@@ -295,15 +295,14 @@ impl<'d> Game<'d> {
         if shop_open && !self.shop.frozen && !ex.froze { let mut c = cand(T_FREEZE, Act::Freeze); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
         // ECON_CMD_CAND: the command (NO_TARGET / SHOP_SLOT / COMMON_CHESS); not held by a waiting offer's shop lock
         if cmd_cand() {
-            let cmd_cost = |e: &str| self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0);
             if let Some(e) = self.command_usable_no_target() {
-                let cost = cmd_cost(e);
+                let cost = self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0);
                 let mut c = cand(T_CMD, Act::Command);
                 self.misc(&mut c, 0.0, cost, hand_free);
                 out.push(c);
             }
             if let Some((e, slots)) = self.command_shop_targets() {
-                let cost = cmd_cost(e);
+                let cost = self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0);
                 for i in slots {
                     let sid = self.shop.slots[i].as_ref().unwrap().id;
                     let mut c = cand(T_CMD, Act::CommandShop(i));
@@ -317,7 +316,7 @@ impl<'d> Game<'d> {
                 }
             }
             if let Some((e, uids)) = self.command_chess_targets() {
-                let cost = cmd_cost(e);
+                let cost = self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0);
                 for uid in uids {
                     let (p, loc) = match (self.find(uid), self.piece(uid)) {
                         (Some(l), Some(p)) => (p.clone(), if matches!(l, Loc::Board(_)) { "board" } else { "hand" }),

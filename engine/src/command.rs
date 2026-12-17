@@ -257,6 +257,7 @@ impl<'d> Game<'d> {
 
 #[cfg(test)]
 mod tests {
+    use super::CmdTarget;
     use crate::data::{BId, CId, Data};
     use crate::game::*;
 
