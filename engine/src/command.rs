@@ -14,7 +14,18 @@ const PLAN_KEYS: &[&str] = &["skill_mark_char_inst_tag", "skill_mark_pos_grow_us
     "skill_trigger_garr_event", "skill_garr_event_extra_exec", "skill_transform_char_up_tier", "skill_drop_hp_to_low_gain_coin", "skill_take_shop_char",
     "skill_gain_all_shop_char", "skill_sell_char_bond_layer", "skill_refresh_shop_high_tier", "skill_refresh_shop_bond_char", "skill_refresh_shop_board_char",
     "skill_change_shop_equip", "skill_mark_shop_equip_tag", "skill_layer_limit_grow_round", "skill_remove_gain_bond_char", "skill_gain_bond_char"];
-const PLAN_PORTED: &[&str] = &["skill_gain_gold_cd_by_gold"];
+const PLAN_PORTED: &[&str] = &[
+    "skill_gain_gold_cd_by_gold",
+    "skill_transform_char_same_tier",
+    "skill_transform_char_up_tier",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmdTarget {
+    None,
+    ShopSlot(usize),
+    Chess(u32),
+}
 
 /// paramsOf(b) = { ...b.bb, ...b.bbStr }
 pub fn params_of(b: &Value) -> Map<String, Value> {
@@ -47,6 +58,30 @@ impl<'d> Game<'d> {
     pub fn band_meta_params(&self, key: &str) -> Vec<Map<String, Value>> {
         let rec = match self.command_skill() { Some(s) => Some(s), None => self.band_id.as_ref().and_then(|b| self.d.rec("bands", b)) };
         rec.map(|r| buffs(r).iter().filter(|b| st(b, "key") == Some(key)).map(params_of).collect()).unwrap_or_default()
+    }
+    /// bands/meta.js K.preparation_start_gain_chess_from_round (e.g. 变形者集群: R5/R10/R15 grant 变形同构体)
+    pub(crate) fn band_prep_start(&mut self) {
+        for p in self.band_meta_params("preparation_start_gain_chess_from_round") {
+            let round = crate::effects::bnum(p.get("round"), -1.0).trunc() as i64;
+            if round != self.round { continue; }
+            let id = match p.get("chess").or_else(|| p.get("chess_id")).and_then(|x| x.as_str()) {
+                Some(s) => s,
+                None => continue,
+            };
+            let count = (crate::effects::bnum(p.get("count"), 1.0).trunc() as i64).clamp(1, 20);
+            let ty = p.get("type").and_then(|x| x.as_str());
+            for _ in 0..count {
+                if ty == Some("char") {
+                    if let Some(cid) = self.d.cid(id) { self.grant_chess(cid, false, false, "band"); }
+                } else if matches!(ty, Some("equip") | Some("trap")) {
+                    if let Some(iid) = self.d.iid(id) { self.grant_item(iid, false, "band"); }
+                } else if let Some(iid) = self.d.iid(id) {
+                    self.grant_item(iid, false, "band");
+                } else if let Some(cid) = self.d.cid(id) {
+                    self.grant_chess(cid, false, false, "band");
+                }
+            }
+        }
     }
     /// bands/meta.js K.prep_finish_char_bond_add_layer (华法琳 重点监护, onPrepEnd; `layer` of the live row: 1 / 2 / 3): the
     /// board operators (ctx.board(): boardOrder) grouped by tier, the tiers ascending; per tier ctx.rng.pick (m.rngMeta) of
@@ -93,40 +128,104 @@ impl<'d> Game<'d> {
         else if cooldown > 0 { Some("cooldown") } else if uses_left == Some(0.0) { Some("exhausted") } else if special { Some("specialRecruit") }
         else if self.funds < state.current_cost { Some("funds") } else { None }
     }
+    fn usable_ported_command(&self) -> Option<(&'d Value, &'d str)> {
+        if self.gate().is_err() { return None; }
+        let s = self.command_skill()?;
+        if self.command_reason(s).is_some() { return None; }
+        let k = buffs(s).iter().filter_map(|b| st(b, "key")).find(|k| PLAN_KEYS.contains(k))?;
+        if !PLAN_PORTED.contains(&k) { return None; }
+        Some((s, k))
+    }
     /// the econ candidate's test (ECON_CMD_CAND): the live row is a usable (commandView.usable) NO_TARGET command whose use
     /// plan is ported here → its effect id
     pub fn command_usable_no_target(&self) -> Option<&'d str> {
-        if self.gate().is_err() { return None; }
-        let s = self.command_skill()?;
-        if st(s, "targetType") != Some("NO_TARGET") || self.command_reason(s).is_some() { return None; }
-        // the plan commandPlan would pick (the first buff with a plan key) must be a ported one
-        let k = buffs(s).iter().filter_map(|b| st(b, "key")).find(|k| PLAN_KEYS.contains(k))?;
-        if !PLAN_PORTED.contains(&k) { return None; }
+        let (s, _) = self.usable_ported_command()?;
+        if st(s, "targetType") != Some("NO_TARGET") { return None; }
         st(s, "effectId")
     }
-    /// bandCommands.js useCommand(ps, effectId, {}, ctx) for a NO_TARGET row (PlayerCommands.useCommand: ctx = makeCtx(…,
-    /// 'onCommand'), its rng = m.rngMeta): validate, draw the plan, pay, count the use, set the cooldown, apply, onSpend, recompute
+    /// Usable SHOP_SLOT command targets (e.g. 风丸 纸片替身: unsold shop chess slots)
+    pub fn command_shop_targets(&self) -> Option<(&'d str, Vec<usize>)> {
+        let (s, _) = self.usable_ported_command()?;
+        if st(s, "targetType") != Some("SHOP_SLOT") || st(s, "targetFilterType") == Some("EQUIP") { return None; }
+        let slots: Vec<usize> = self.shop.slots.iter().enumerate()
+            .filter_map(|(i, sl)| match sl { Some(x) if !x.sold && x.kind == Kind::Chess => Some(i), _ => None })
+            .collect();
+        if slots.is_empty() { return None; }
+        Some((st(s, "effectId")?, slots))
+    }
+    /// Usable COMMON_CHESS command targets (e.g. 昆图斯 不稳定要素: board + hand chess uids)
+    pub fn command_chess_targets(&self) -> Option<(&'d str, Vec<u32>)> {
+        let (s, k) = self.usable_ported_command()?;
+        if st(s, "targetType") != Some("COMMON_CHESS") || k != "skill_transform_char_up_tier" { return None; }
+        let mut uids: Vec<u32> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.uid).collect();
+        uids.extend(self.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).map(|p| p.uid));
+        if uids.is_empty() { return None; }
+        Some((st(s, "effectId")?, uids))
+    }
+    /// bandCommands.js useCommand(ps, effectId, {}, ctx) for a NO_TARGET row
     pub fn use_command(&mut self, effect_id: &str) -> R {
+        self.use_command_target(effect_id, CmdTarget::None)
+    }
+    /// bandCommands.js useCommand(ps, effectId, target, ctx) for ported NO_TARGET / SHOP_SLOT / COMMON_CHESS rows
+    pub fn use_command_target(&mut self, effect_id: &str, target: CmdTarget) -> R {
         self.gate()?;
         self.sync_command();
         let s = match self.command_skill() { Some(s) => s, None => return Err(ERR_BAD_TARGET) };
         if st(s, "effectId") != Some(effect_id) { return Err(ERR_BAD_TARGET); }
         if let Some(r) = self.command_reason(s) { return Err(if r == "funds" { ERR_NO_FUNDS } else { ERR_BAD_TARGET }); }
-        // commandTargets: NO_TARGET → [{}]; the target {} matches only that (the other target types are not ported)
-        if st(s, "targetType") != Some("NO_TARGET") { return Err(ERR_BAD_TARGET); }
-        // commandPlan: the first buff with a plan key; seeded rolls only
-        let mut plan: Option<(Option<i64>, f64)> = None;
+        enum Plan {
+            GainGold(f64),
+            SetShopChess(usize, crate::data::CId),
+            TransformChess(u32, crate::data::CId),
+        }
+        let target_type = st(s, "targetType").unwrap_or("");
+        match (target_type, target) {
+            ("NO_TARGET", CmdTarget::None) => {}
+            ("SHOP_SLOT", CmdTarget::ShopSlot(idx)) => {
+                if st(s, "targetFilterType") == Some("EQUIP") { return Err(ERR_BAD_TARGET); }
+                match self.shop.slots.get(idx) {
+                    Some(Some(sl)) if !sl.sold && sl.kind == Kind::Chess => {}
+                    _ => return Err(ERR_BAD_TARGET),
+                }
+            }
+            ("COMMON_CHESS", CmdTarget::Chess(uid)) => {
+                match self.find(uid) {
+                    Some(l @ (Loc::Board(_) | Loc::Hand(_))) if self.at(l).kind == Kind::Chess => {}
+                    _ => return Err(ERR_BAD_TARGET),
+                }
+            }
+            _ => return Err(ERR_BAD_TARGET),
+        }
+        let mut plan: Option<(Option<i64>, Plan)> = None;
         for b in buffs(s) {
             let k = st(b, "key").unwrap_or("");
             if !PLAN_KEYS.contains(&k) { continue; }
-            if k != "skill_gain_gold_cd_by_gold" { return Err(ERR_NOT_PORTED); }
-            let p = params_of(b);
-            let (lo, hi) = (crate::jsv::to_number(p.get("mingold")), crate::jsv::to_number(p.get("maxgold")));
-            let gold = lo + self.rng_meta.int(hi - lo + 1.0);
-            plan = Some((Some(gold as i64), gold));
+            match k {
+                "skill_gain_gold_cd_by_gold" => {
+                    let p = params_of(b);
+                    let (lo, hi) = (crate::jsv::to_number(p.get("mingold")), crate::jsv::to_number(p.get("maxgold")));
+                    let gold = lo + self.rng_meta.int(hi - lo + 1.0);
+                    plan = Some((Some(gold as i64), Plan::GainGold(gold)));
+                }
+                "skill_transform_char_same_tier" => {
+                    let idx = match target { CmdTarget::ShopSlot(i) => i, _ => return Err(ERR_BAD_TARGET) };
+                    let old_id = self.shop.slots[idx].as_ref().unwrap().id;
+                    let tier = self.d.chess_tier(old_id);
+                    let new_id = self.roll_chess(6, Some(tier), None, None, false, &[]).ok_or(ERR_BAD_TARGET)?;
+                    plan = Some((None, Plan::SetShopChess(idx, new_id)));
+                }
+                "skill_transform_char_up_tier" => {
+                    let uid = match target { CmdTarget::Chess(u) => u, _ => return Err(ERR_BAD_TARGET) };
+                    let old_id = self.piece(uid).ok_or(ERR_BAD_TARGET)?.id;
+                    let next_tier = (self.d.chess_tier(old_id) + 1).min(6);
+                    let new_id = self.roll_chess(6, Some(next_tier), None, None, false, &[]).ok_or(ERR_BAD_TARGET)?;
+                    plan = Some((None, Plan::TransformChess(uid, new_id)));
+                }
+                _ => return Err(ERR_NOT_PORTED),
+            }
             break;
         }
-        let (cd, gold) = match plan { Some(x) => x, None => return Err(ERR_BAD_TARGET) };
+        let (cd, op) = match plan { Some(x) => x, None => return Err(ERR_BAD_TARGET) };
         let eff = effect_id.to_string();
         let cost = self.command_record(&eff).map(|r| r.current_cost).unwrap_or(0.0);
         self.spend(cost);
@@ -137,6 +236,7 @@ impl<'d> Game<'d> {
         let grow: f64 = buffs(s).iter().filter(|b| st(b, "key") == Some("skill_cost_grow_per_use")).map(|b| crate::jsv::to_number(params_of(b).get("count"))).sum();
         let reset = buffs(s).iter().any(|b| matches!(st(b, "key"), Some("skill_cost_round_grow_reset_on_use") | Some("skill_cost_reduce_on_buy_bond")));
         if let Some(state) = self.command.as_mut().and_then(|c| c.records.iter_mut().find(|r| r.effect_id == eff)) {
+            if state.round != round { state.round = round; state.used = 0; }
             state.used += 1;
             state.total_used += 1;
             if avail_cooldown { state.ready_round = round + cd.unwrap_or(avail_count); }
@@ -144,8 +244,11 @@ impl<'d> Game<'d> {
             if reset { state.current_cost = base_cost; }
             state.current_cost += grow;
         }
-        // plan.apply: ps.addFunds(gold, { reason: 'command' })
-        self.add_funds(gold);
+        match op {
+            Plan::GainGold(gold) => { self.add_funds(gold); }
+            Plan::SetShopChess(idx, new_id) => { self.set_shop_slot_chess(idx, new_id); }
+            Plan::TransformChess(uid, new_id) => { self.transform_chess(uid, new_id); }
+        }
         self.after_spend(cost, "command");
         self.recompute();
         Ok(())
@@ -330,5 +433,58 @@ mod tests {
                 assert_eq!((get("atkPct"), get("hpPct")), (want, want), "{} active bonds", n);
             }
         }
+    }
+
+    #[test]
+    fn damaztic_grants_morph_item_at_round_5() {
+        let Some(d) = data() else { return };
+        let mut g = prep(d, "band_damaztic", 41);
+        g.round = 4;
+        let mut ev4 = crate::ev::Ev { round: Some(4), ..Default::default() };
+        g.dispatch(crate::ev::Hook::PrepStart, &mut ev4);
+        assert!(g.item_cards().is_empty());
+        g.round = 5;
+        let mut ev5 = crate::ev::Ev { round: Some(5), ..Default::default() };
+        g.dispatch(crate::ev::Hook::PrepStart, &mut ev5);
+        let items = g.item_cards();
+        assert_eq!(items.len(), 1);
+        assert_eq!(d.it(items[0].id).id, "chess_item_6_03_e_a");
+    }
+
+    #[test]
+    fn transfer_replaces_shop_chess_twice_per_round() {
+        let Some(d) = data() else { return };
+        let mut g = prep(d, "band_transfer", 42);
+        let c1 = (0..d.chess.len() as CId).find(|&c| { let r = d.ch(c); !r.is_golden && r.tier == Some(2) && !g.chess_excluded(c) }).unwrap();
+        g.shop.slots = vec![Some(Slot { kind: Kind::Chess, id: c1, base_price: d.chess_price(c1), frozen: false, sold: false })];
+        let (eff, slots) = g.command_shop_targets().expect("transfer usable");
+        let eff = eff.to_string();
+        assert_eq!(slots, vec![0]);
+        g.use_command_target(&eff, CmdTarget::ShopSlot(0)).expect("use 1");
+        assert_eq!(d.chess_tier(g.shop.slots[0].as_ref().unwrap().id), 2);
+        g.use_command_target(&eff, CmdTarget::ShopSlot(0)).expect("use 2");
+        assert!(g.command_shop_targets().is_none(), "exhausted after 2 uses");
+        g.round = 4;
+        g.begin_command_prep();
+        assert!(g.command_shop_targets().is_some(), "refills next round");
+    }
+
+    #[test]
+    fn mess_unlocks_at_round_4_and_upgrades_tier() {
+        let Some(d) = data() else { return };
+        let mut g = prep(d, "band_mess", 43);
+        let c1 = (0..d.chess.len() as CId).find(|&c| { let r = d.ch(c); !r.is_golden && r.tier == Some(1) && g.pool.has(d.base_chess(c)) && g.pool.left(d.base_chess(c)) > 0 }).unwrap();
+        let u = g.acquire_chess(c1, "test", true, false).expect("chess");
+        assert!(g.command_chess_targets().is_none(), "locked at round 3");
+        g.round = 4;
+        g.begin_command_prep();
+        let (eff, uids) = g.command_chess_targets().expect("unlocked at round 4");
+        let eff = eff.to_string();
+        assert!(uids.contains(&u));
+        g.use_command_target(&eff, CmdTarget::Chess(u)).expect("transform up");
+        assert!(g.command_chess_targets().is_none(), "once per round");
+        let all = g.all_chess();
+        assert_eq!(all.len(), 1);
+        assert_eq!(d.chess_tier(g.piece(all[0]).unwrap().id), 2);
     }
 }

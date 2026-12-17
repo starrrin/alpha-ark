@@ -638,6 +638,7 @@ impl<'d> Game<'d> {
     /// discount, none queued)
     fn band_handler(&mut self, hook: Hook, ev: &mut Ev) {
         match hook {
+            Hook::PrepStart => self.band_prep_start(),
             Hook::PrepEnd => self.band_prep_end(),
             Hook::Merge => {
                 if ev.kind == Some("chess") {

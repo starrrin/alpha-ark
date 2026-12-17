@@ -349,6 +349,28 @@ impl<'d> Game<'d> {
         self.dispatch(Hook::Merge, &mut ev);
         Some(elite_uid)
     }
+    /// transformChess(piece, newId): detach carrier, release tokens & pool copies, stow returned items, acquire replacement
+    pub fn transform_chess(&mut self, uid: u32, new_id: CId) -> Option<u32> {
+        let loc = self.find(uid)?;
+        if self.at(loc).kind != Kind::Chess || self.chess_excluded(new_id) { return None; }
+        let mut piece = self.detach(loc);
+        self.remove_tokens_of(uid);
+        let items = std::mem::take(&mut piece.items);
+        self.return_copies(&mut piece);
+        for it in items { self.stow(it, true, None); }
+        self.check_item_merges(false);
+        let out = self.acquire_chess(new_id, "transform", true, false);
+        self.recompute();
+        out
+    }
+    /// setShopSlot(slot, { kind: 'chess', id, frozen: ps.shop.frozen })
+    pub fn set_shop_slot_chess(&mut self, slot: usize, new_id: CId) -> bool {
+        if slot >= self.shop.slots.len() || self.chess_excluded(new_id) { return false; }
+        let base_price = self.d.chess_price(new_id);
+        let frozen = self.shop.frozen;
+        self.shop.slots[slot] = Some(Slot { kind: Kind::Chess, id: new_id, base_price, frozen, sold: false });
+        true
+    }
     /// promote(piece)
     pub fn promote(&mut self, uid: u32) -> bool {
         let (id, pc) = match self.piece(uid) { Some(p) if p.kind == Kind::Chess && !self.d.ch(p.id).is_golden => (p.id, p.pool_copies), _ => return false };

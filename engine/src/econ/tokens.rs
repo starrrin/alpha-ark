@@ -378,8 +378,9 @@ impl<'d> Game<'d> {
         let it = |u: u32| item_tok.iter().find(|x| x.0 == u).map(|x| x.1).unwrap_or(-1);
         for c in cands {
             tk.ptr.push(match c.act {
-                Act::Buy(i) => [shop_tok.get(i).copied().unwrap_or(-1), -1],
+                Act::Buy(i) | Act::CommandShop(i) => [shop_tok.get(i).copied().unwrap_or(-1), -1],
                 Act::Sell(u) => { let t = ut(u); if t >= 0 { [t, -1] } else { [it(u), -1] } }
+                Act::CommandChess(u) => [ut(u), -1],
                 Act::Field(u) | Act::Bench(u) => [ut(u), -1],
                 Act::Link(s, t) => [ut(s), ut(t)],
                 Act::Equip(i, t) => [ut(t), it(i)],

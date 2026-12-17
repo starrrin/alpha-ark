@@ -96,7 +96,8 @@ if '--mode' in sys.argv:
 # --coop-nets: one net per strategy in the co-op mode (below)
 COOP_NETS = '--coop-nets' in sys.argv
 if COOP_NETS: sys.argv.remove('--coop-nets')
-COOP_BANDS = ['band_bonus', 'band_fund', 'band_amiya', 'band_takecare']
+_cb = os.environ.get('ECON_COOP_BANDS', '').strip()
+COOP_BANDS = [x.strip() for x in _cb.split(',') if x.strip()] if _cb else ['band_bonus', 'band_fund', 'band_amiya', 'band_takecare']
 MODE = os.environ.get('ECON_MODE') or 'mode_single_20'
 if MODE not in ('mode_single_20', 'mode_multi_abyss'): sys.exit(f'ppo_attn: mode {MODE} is not ported (single_20, multi_abyss)')
 if COOP_NETS and not MODE.startswith('mode_multi_'): sys.exit('ppo_attn: --coop-nets needs the co-op mode (--mode multi_abyss)')
@@ -772,8 +773,10 @@ def coop_band(b):
     import copy
     bd = os.path.join(runp, b); os.makedirs(bd, exist_ok=True)
     n_ = load_init(team=True).to(dev)
-    if os.environ.get('ECON_CMD_CAND') == '1' and b == 'band_fund':   # the command candidate's type row (rl/widen_cmd.py's rule)
-        with torch.no_grad(): n_.ctemb.weight[13] = n_.ctemb.weight[3]
+    if os.environ.get('ECON_CMD_CAND') == '1':   # the command candidate's type row (rl/widen_cmd.py's rule)
+        _cmd_src = {'band_fund': 3, 'band_transfer': 3, 'band_mess': 2}.get(b)
+        if _cmd_src is not None:
+            with torch.no_grad(): n_.ctemb.weight[13] = n_.ctemb.weight[_cmd_src]
     r_ = copy.deepcopy(n_)
     for p in r_.parameters(): p.requires_grad_(False)
     r_.eval()

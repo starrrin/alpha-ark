@@ -60,8 +60,9 @@ pub struct Cfg { pub greedy: bool, pub phi: f64, pub no_hunt: bool, pub hard_ban
 
 /// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules): 复奏, 阿米娅 (battle
 /// side: sim/content/misc.rs act1autochess_band2_buff), 华法琳 (effects.rs prep_finish_char_bond_add_layer + the shop-level
-/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1)
-pub const PORTED_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
+/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1),
+/// 变形者集群 (band_damaztic), 风丸 (band_transfer), 昆图斯 (band_mess)
+pub const PORTED_BANDS: [&str; 7] = ["band_bonus", "band_amiya", "band_takecare", "band_fund", "band_damaztic", "band_transfer", "band_mess"];
 /// env_full.mjs ECON_BAND default
 pub const DEFAULT_BAND: &str = "band_bonus";
 
@@ -1063,6 +1064,8 @@ fn act_detail(g: &Game, act: &Act) -> Option<Value> {
     Some(match act {
         Act::End => return None,
         Act::Buy(i) => json!(["buy", g.shop.slots.get(*i).and_then(|s| s.as_ref()).map(|s| piece_name(d, s.kind, s.id))]),
+        Act::CommandShop(i) => json!(["commandShop", g.shop.slots.get(*i).and_then(|s| s.as_ref()).map(|s| piece_name(d, s.kind, s.id))]),
+        Act::CommandChess(u) => json!(["commandChess", pn(*u)]),
         Act::Offer(i) => json!(["offer", g.offers.first().and_then(|o| o.slots.get(*i)).map(|s| piece_name(d, s.kind, s.id))]),
         Act::Sell(u) => json!(["sell", pn(*u)]),
         Act::Destroy(u) => json!(["destroy", pn(*u)]),
