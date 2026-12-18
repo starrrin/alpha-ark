@@ -31,10 +31,12 @@ ECON_REAL_RW=1 makes PPO (rl/full_net.py, rl/ppo_full.py) train on it; ppo_full'
 eval metric), report_real.py, ban_real.py, diy_stats.py and run_real.sh's init eval line all call reward() / summary().
 CLI: python3 real_reward.py <run_dir>   prints the env-style summary line with this R (for run_real.sh's init eval).
 
-联合模拟 (2026-12-16; a games.json `real` with a `coop` record, stronghold-rs src/coop.rs): R = COOP_RW_SCALE × coop.hcDmg — the
-seat's own damage to the Hidden Core's shared pool ÷ the pool's HP (0 if the Hidden Core was not reached or the seat was out);
-ECON_COOP_RW_SCALE, default 30. coop.faDmg (the same for the Final Assault) is recorded for information only."""
-import os, sys, json
+联合模拟 (2026-12-16; a games.json `real` with a `coop` record, stronghold-rs src/coop.rs):
+  R = COOP_RW_SCALE × coop.hcDmg + COOP_FA_SCALE × coop.faDmg
+      (+ COOP_LAYER_SCALE × min(lay14 / COOP_LAYER_NORM, COOP_LAYER_CAP) when alive at Boss round);
+  ECON_COOP_RW_SCALE (default 30), ECON_COOP_FA_SCALE (default 0),
+  ECON_COOP_LAYER_SCALE (default 0), ECON_COOP_LAYER_NORM (default 1000), ECON_COOP_LAYER_CAP (default 1.5)."""
+import math, os, sys, json
 
 SURV = float(os.environ.get('ECON_REAL_SURV', 5))
 FA = float(os.environ.get('ECON_REAL_FA', 10))
@@ -54,6 +56,10 @@ TB_FA_MAX = float(os.environ.get('ECON_REAL_TB_FA_MAX') or 30)     # inverse: th
 TB_HC_MAX = float(os.environ.get('ECON_REAL_TB_HC_MAX') or 50)
 TB_ON = TB_MODE != 'off'
 COOP_RW_SCALE = float(os.environ.get('ECON_COOP_RW_SCALE') or 30)   # 联合模拟: R = scale × own Hidden Core damage share
+COOP_FA_SCALE = float(os.environ.get('ECON_COOP_FA_SCALE') or 0.0)   # 联合模拟: optional Final Assault damage share scale
+COOP_LAYER_SCALE = float(os.environ.get('ECON_COOP_LAYER_SCALE') or 0.0)   # 联合模拟: optional R14 pre-boss active layers scale
+COOP_LAYER_NORM = float(os.environ.get('ECON_COOP_LAYER_NORM') or 1000.0)
+COOP_LAYER_CAP = float(os.environ.get('ECON_COOP_LAYER_CAP') or 1.5)
 TB_DESC = {'off': 'off', 'linear': f'linear k {TB_FA:g} / {TB_HC:g}' + (f', full at ≤ {TB_CAP:g} s' if TB_CAP > 0 else '') + (f', reciprocal k {TB_K:g}' if TB_K > 0 else ''), 'inverse': f'inverse T0 {TB_T0:g} s, max {TB_FA_MAX:g} / {TB_HC_MAX:g}'}[TB_MODE]
 
 def survived(real):
@@ -82,7 +88,16 @@ def time_bonus(real, mode=None):
 
 def reward(real):
     if not real: return 0.0
-    if real.get('coop') is not None: return COOP_RW_SCALE * float(real['coop'].get('hcDmg') or 0.0)
+    if real.get('coop') is not None:
+        coop = real['coop']
+        hc_dmg = float(coop.get('hcDmg') or 0.0)
+        fa_dmg = float(coop.get('faDmg') or 0.0)
+        r = COOP_RW_SCALE * hc_dmg + COOP_FA_SCALE * fa_dmg
+        if COOP_LAYER_SCALE > 0.0 and not real.get('dead') and COOP_LAYER_NORM > 0.0:
+            lay14 = next((x[5] for x in (real.get('lp') or []) if len(x) > 5 and x[0] == BOSS_ROUND), None)
+            if isinstance(lay14, (int, float)) and math.isfinite(lay14) and lay14 > 0.0:
+                r += COOP_LAYER_SCALE * min(float(lay14) / COOP_LAYER_NORM, COOP_LAYER_CAP)
+        return r
     s = survived(real)
     R = SURV * s * (s + 1) / (N * (N + 1)) + FA * real['fa'] + HC * real['hc']
     if TB_ON: R += time_bonus(real)
