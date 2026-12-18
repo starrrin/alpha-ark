@@ -11,7 +11,35 @@ match, 联防省血 = LP the leakers did not lose thanks to 联防 (all seats), 
 the pool and in HP (the training reward is 30 × the share)."""
 import json, os, shutil, signal, sys, time, unicodedata
 
-BANDS = [('band_bonus', '复奏'), ('band_fund', '小贾斯汀'), ('band_amiya', '阿米娅'), ('band_takecare', '华法琳')]
+BAND_NAMES = {
+    'band_bonus': '复奏',
+    'band_fund': '小贾斯汀',
+    'band_amiya': '阿米娅',
+    'band_takecare': '华法琳',
+    'band_damaztic': '变形者',
+    'band_transfer': '风丸',
+    'band_mess': '昆图斯',
+    'band_gain': '铃兰',
+}
+BANDS = [(k, BAND_NAMES[k]) for k in ('band_bonus', 'band_fund', 'band_amiya', 'band_takecare')]
+
+
+def resolve_bands(rows):
+    env_b = os.environ.get('ECON_COOP_BANDS', '').strip()
+    if env_b:
+        keys = [x.strip() for x in env_b.split(',') if x.strip()]
+        return [(k, BAND_NAMES.get(k, k)) for k in keys]
+    seen = []
+    for r in rows:
+        for k in (r.get('band') or {}).keys():
+            if k not in seen:
+                seen.append(k)
+    if seen:
+        if 'band_bonus' in seen:
+            seen.remove('band_bonus')
+            seen.insert(0, 'band_bonus')
+        return [(k, BAND_NAMES.get(k, k)) for k in seen]
+    return BANDS
 
 
 def read_jsonl(p):
@@ -101,16 +129,17 @@ def render(run, last, kind, height=None, follow=False, sec=15.0):
         out.append('还没有统计（每轮训练对局或评估结束后写入）')
         return out
     # the per-band log lines and the trend take rows too: the table gets what is left
+    bands = resolve_bands(st)
     ed = dict(src).get('econ', run)
-    logs = [(n, last_line(os.path.join(ed, k, 'log.txt'))) for k, n in BANDS]
+    logs = [(n, last_line(os.path.join(ed, k, 'log.txt'))) for k, n in bands]
     logs = [(n, l) for n, l in logs if l]
     tags = sorted({x.get('_src', '') for x in st})
     room = last if height is None else max(3, min(last, height - len(out) - 4 - len(tags) - (len(logs) + 1 if logs else 0)))
-    head = ['', '轮次', '类型', '局数', '首领胜率', '隐核到达', '隐核通关', '联防/局', '省血/局'] + [n for _, n in BANDS]
+    head = ['', '轮次', '类型', '局数', '首领胜率', '隐核到达', '隐核通关', '联防/局', '省血/局'] + [n for _, n in bands]
     rows = [head]
     for x in st[-room:]:
         b = x.get('band', {})
-        cells = [f"{b[k]['hcDmg']:.3f} {b[k]['hcHp'] / 1e6:4.1f}M" if b.get(k) else '-' for k, _ in BANDS]
+        cells = [f"{b[k]['hcDmg']:.3f} {b[k]['hcHp'] / 1e6:4.1f}M" if b.get(k) else '-' for k, _ in bands]
         rows.append([SIDE.get(x.get('_src', ''), x.get('_src', '')), x.get('it', '?'), KIND.get(x.get('kind', 'roll'), x.get('kind')), x.get('games', 0),
                      pct(x.get('faWin')), pct(x.get('hcReached')), pct(x.get('hcClear')), f"{x.get('uniteN', 0):.2f}", f"{x.get('lpSaved', 0):.1f}"] + cells)
     out += table(rows, [False, True, False] + [True] * (len(head) - 3))
@@ -122,7 +151,7 @@ def render(run, last, kind, height=None, follow=False, sec=15.0):
             a, z = ev[0], ev[-1]
             g = lambda x, k: x.get('band', {}).get(k, {}).get('hcDmg', 0)
             out.append(f"{SIDE.get(tag) or '训练'}评估趋势（第 {a.get('it')} → {z.get('it')} 轮）：隐核通关 {pct(a.get('hcClear'))} → {pct(z.get('hcClear'))}；"
-                       + '；'.join(f'{n} {g(a, k):.3f} → {g(z, k):.3f}' for k, n in BANDS))
+                       + '；'.join(f'{n} {g(a, k):.3f} → {g(z, k):.3f}' for k, n in bands))
     if logs:
         out.append('经济模型各策略最新一轮：')
         out += [f'  {n}  {l}' for n, l in logs]
