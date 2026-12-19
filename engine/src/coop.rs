@@ -57,7 +57,8 @@ impl<'d> Coop<'d> {
     /// pool); one copy of the shared state is kept (seat 0's)
     pub fn new(d: &'d Data, seed: u32) -> Coop<'d> {
         assert!(!d.is_solo(), "crate::coop needs a co-op mode (mode_multi_*), not {}", d.mode_id);
-        let g0 = Game::new(d, seed);
+        let mut g0 = Game::new(d, seed);
+        crate::env::apply_ban_w(&mut g0, seed);
         let mut seats = vec![g0];
         for _ in 1..SEATS { seats.push(seats[0].clone()); }
         Coop { seats, holder: 0, views: (0..SEATS).map(|_| vec![]).collect(), view_at: 0 }
@@ -427,7 +428,9 @@ struct BossOut { victory: bool, share: f64,
     /// each seat's damage to the shared leader pool (perPlayer bossDamage) ÷ the pool's HP (0: a seat not in the fight)
     dmg: [f64; SEATS],
     /// the leader pool's HP (dmg × pool = the damage in HP)
-    pool: f64 }
+    pool: f64,
+    /// top 3 individual allied operators by damage to the shared leader pool: (seat_idx, band_id, op_name, dmg_share)
+    top3: Vec<(usize, String, String, f64)> }
 
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
 /// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
@@ -497,7 +500,17 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     *team_lp = team.get();
     let victory = pool <= 0.0;
     let mut dmg = [0.0f64; SEATS];
+    let mut op_dmgs: Vec<(usize, String, String, f64)> = vec![];
     for (b, g) in fields.iter() {
+        for &(uid, dealt, _, _, _, _) in &b.leader_tally {
+            if !dealt.is_finite() || dealt <= 0.0 { continue; }
+            let u = &b.units[uid];
+            if u.side != crate::sim::unit::Side::Ally { continue; }
+            let si = match u.owner_id.as_deref().and_then(seat_of) { Some(si) => si, None => continue };
+            let band = c.seats[si].band_id.clone().unwrap_or_default();
+            let name = if !u.name.is_empty() { u.name.clone() } else { u.def_id.clone() };
+            op_dmgs.push((si, band, name, dealt / max_hp));
+        }
         for &i in g {
             let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned().unwrap_or(Value::Null);
             let bd = pp.get("bossDamage").and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -506,8 +519,10 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
             crate::teach::finish_final_seat(&mut c.seats[i], victory, &pp);
         }
     }
+    op_dmgs.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+    op_dmgs.truncate(3);
     sync_team_lp(c, *team_lp, lp_at_final);
-    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp }
+    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp, top3: op_dmgs }
 }
 
 /// _syncTeamLp: the team LP shown per seat in proportion to each seat's LP at the Final Assault (largest remainders, ties by
@@ -874,6 +889,12 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
     let r_real = cfg.real_scale * (fa_v + hc_v);
     let ob = |x: Option<bool>| x.map(Value::Bool).unwrap_or(Value::Null);
     let prep_seq = Value::Array(prep_seq);
+    let fmt_top3 = |bo: Option<&BossOut>| -> Value {
+        let items: Vec<Value> = bo.map(|x| x.top3.iter().map(|(s, b, n, dmg)| {
+            json!({ "seat": s, "band": b, "name": n, "dmg": jn(crate::jsmath::fixed_num(*dmg, 6)) })
+        }).collect()).unwrap_or_default();
+        Value::Array(items)
+    };
     let mut outs = vec![];
     for (i, sr) in runs.into_iter().enumerate() {
         let g = &c.seats[i];
@@ -882,6 +903,7 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
             "dead": !g.alive && g.round < d.boss_round(), "round": g.round, "lp": sr.lp_real, "lvl": g.shop.level,
             "coop": { "mode": d.mode_id, "seat": i, "seats": SEATS, "draft": draft, "pairs": pairs_log, "teamLp": jn(team_lp), "unite": sr.unite,
                 "hcDmg": jn(crate::jsmath::fixed_num(hc.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)), "faDmg": jn(crate::jsmath::fixed_num(fa.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)),
+                "faTop3": fmt_top3(fa.as_ref()), "hcTop3": fmt_top3(hc.as_ref()),
                 // the monitor's fields (training/econ/full/attn/coop_watch.py): the Hidden Core damage in HP and that pool's HP, the match's
                 // 联防 fields, the LP 联防 saved this seat
                 "hcHp": jn(hc.as_ref().map(|x| (x.dmg[i] * x.pool).round()).unwrap_or(0.0)), "hcPool": hc.as_ref().map(|x| jn(x.pool)).unwrap_or(Value::Null),

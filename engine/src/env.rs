@@ -319,25 +319,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // SH_BAN_W=<bondId>:<w>,… (training curriculum): the game's non-core bans drawn again, as many as
     // it has, weighted (listed bonds w, the other eligible non-core bonds 1; without replacement), from the seed's own hash
     // (the game's RNG stream is untouched). The core bans (the briefing's other group) stay.
-    if let Some(bw) = ban_w_cfg() {
-        let eligible: Vec<u8> = d.bond_ids.iter().copied().filter(|b| d.bond(*b).weight > 0.0 && !d.mode_inactive_bonds.contains(b) && !d.bond(*b).is_core).collect();
-        let n = g.disabled_bonds.iter().filter(|b| eligible.contains(b)).count();
-        let mut pool: Vec<(u8, f64)> = eligible.iter().map(|b| (*b, bw.iter().find(|x| x.0 == d.bond(*b).id).map(|x| x.1).unwrap_or(1.0))).filter(|x| x.1 > 0.0).collect();
-        let mut h: u32 = seed.wrapping_mul(0x2c1b_3c6d) ^ 0x297a_2d39;
-        let mut rnd = || { h = h.wrapping_mul(1664525).wrapping_add(1013904223); (h >> 8) as f64 / 16777216.0 };
-        let mut drawn: Vec<u8> = g.disabled_bonds.iter().copied().filter(|b| !eligible.contains(b)).collect();
-        for _ in 0..n {
-            let tot: f64 = pool.iter().map(|x| x.1).sum();
-            if pool.is_empty() || tot <= 0.0 { break; }
-            let mut u = rnd() * tot; let mut k = pool.len() - 1;
-            for (i, x) in pool.iter().enumerate() { if u < x.1 { k = i; break; } u -= x.1; }
-            drawn.push(pool.remove(k).0);
-        }
-        drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-        g.disabled_bonds = drawn;
-        g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
-        g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-    }
+    apply_ban_w(&mut g, seed);
     // SH_CORE_BAN_W=<bondId>:<w>,… (the formal test's banned-key run): the briefing's two core groups split
     // again, the second (the one group 0 bans) drawn with weights (listed cores w, the others 1; without replacement), from the
     // seed's own hash
@@ -1198,6 +1180,29 @@ fn hc_branch_cfg() -> &'static Option<(Vec<(String, f64)>, f64)> {
     })
 }
 
+/// SH_BAN_W=<bondId>:<w>,…: redraw the game's non-core bans with weights (from the seed hash, leaving game RNG untouched).
+/// Shared between solo (env.rs) and co-op (coop.rs::Coop::new).
+pub(crate) fn apply_ban_w(g: &mut Game, seed: u32) {
+    let bw = match ban_w_cfg() { Some(bw) => bw, None => return };
+    let d = g.d;
+    let eligible: Vec<u8> = d.bond_ids.iter().copied().filter(|b| d.bond(*b).weight > 0.0 && !d.mode_inactive_bonds.contains(b) && !d.bond(*b).is_core).collect();
+    let n = g.disabled_bonds.iter().filter(|b| eligible.contains(b)).count();
+    let mut pool: Vec<(u8, f64)> = eligible.iter().map(|b| (*b, bw.iter().find(|x| x.0 == d.bond(*b).id).map(|x| x.1).unwrap_or(1.0))).filter(|x| x.1 > 0.0).collect();
+    let mut h: u32 = seed.wrapping_mul(0x2c1b_3c6d) ^ 0x297a_2d39;
+    let mut rnd = || { h = h.wrapping_mul(1664525).wrapping_add(1013904223); (h >> 8) as f64 / 16777216.0 };
+    let mut drawn: Vec<u8> = g.disabled_bonds.iter().copied().filter(|b| !eligible.contains(b)).collect();
+    for _ in 0..n {
+        let tot: f64 = pool.iter().map(|x| x.1).sum();
+        if pool.is_empty() || tot <= 0.0 { break; }
+        let mut u = rnd() * tot; let mut k = pool.len() - 1;
+        for (i, x) in pool.iter().enumerate() { if u < x.1 { k = i; break; } u -= x.1; }
+        drawn.push(pool.remove(k).0);
+    }
+    drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
+    g.disabled_bonds = drawn;
+    g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
+    g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
+}
 /// SH_BAN_W: (bondId, weight) of the weighted non-core ban draw, or None
 fn ban_w_cfg() -> &'static Option<Vec<(String, f64)>> {
     static C: std::sync::OnceLock<Option<Vec<(String, f64)>>> = std::sync::OnceLock::new();

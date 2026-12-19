@@ -33,9 +33,11 @@ CLI: python3 real_reward.py <run_dir>   prints the env-style summary line with t
 
 联合模拟 (2026-12-16; a games.json `real` with a `coop` record, stronghold-rs src/coop.rs):
   R = COOP_RW_SCALE × coop.hcDmg + COOP_FA_SCALE × coop.faDmg
-      (+ COOP_LAYER_SCALE × min(lay14 / COOP_LAYER_NORM, COOP_LAYER_CAP) when alive at Boss round);
+      (+ COOP_LAYER_SCALE × min(lay14 / COOP_LAYER_NORM, COOP_LAYER_CAP) when alive at Boss round)
+      (+ ECON_COOP_TOP3_W rank bonus for own operators in faTop3 / hcTop3 when that boss was cleared);
   ECON_COOP_RW_SCALE (default 30), ECON_COOP_FA_SCALE (default 0),
-  ECON_COOP_LAYER_SCALE (default 0), ECON_COOP_LAYER_NORM (default 1000), ECON_COOP_LAYER_CAP (default 1.5)."""
+  ECON_COOP_LAYER_SCALE (default 0), ECON_COOP_LAYER_NORM (default 1000), ECON_COOP_LAYER_CAP (default 1.5),
+  ECON_COOP_TOP3_W (comma-separated rank weights, e.g. '3,2,1'; default empty/disabled)."""
 import math, os, sys, json
 
 SURV = float(os.environ.get('ECON_REAL_SURV', 5))
@@ -60,6 +62,7 @@ COOP_FA_SCALE = float(os.environ.get('ECON_COOP_FA_SCALE') or 0.0)   # 联合模
 COOP_LAYER_SCALE = float(os.environ.get('ECON_COOP_LAYER_SCALE') or 0.0)   # 联合模拟: optional R14 pre-boss active layers scale
 COOP_LAYER_NORM = float(os.environ.get('ECON_COOP_LAYER_NORM') or 1000.0)
 COOP_LAYER_CAP = float(os.environ.get('ECON_COOP_LAYER_CAP') or 1.5)
+COOP_TOP3_W = tuple(float(x) for x in (os.environ.get('ECON_COOP_TOP3_W') or '').split(',') if x.strip())   # 联合模拟: optional Top-3 boss operator broadcast weights (e.g. '3,2,1')
 TB_DESC = {'off': 'off', 'linear': f'linear k {TB_FA:g} / {TB_HC:g}' + (f', full at ≤ {TB_CAP:g} s' if TB_CAP > 0 else '') + (f', reciprocal k {TB_K:g}' if TB_K > 0 else ''), 'inverse': f'inverse T0 {TB_T0:g} s, max {TB_FA_MAX:g} / {TB_HC_MAX:g}'}[TB_MODE]
 
 def survived(real):
@@ -97,6 +100,16 @@ def reward(real):
             lay14 = next((x[5] for x in (real.get('lp') or []) if len(x) > 5 and x[0] == BOSS_ROUND), None)
             if isinstance(lay14, (int, float)) and math.isfinite(lay14) and lay14 > 0.0:
                 r += COOP_LAYER_SCALE * min(float(lay14) / COOP_LAYER_NORM, COOP_LAYER_CAP)
+        if COOP_TOP3_W:
+            seat = coop.get('seat')
+            if real.get('win'):
+                for rank, entry in enumerate(coop.get('faTop3') or []):
+                    if rank < len(COOP_TOP3_W) and entry.get('seat') == seat:
+                        r += COOP_TOP3_W[rank]
+            if real.get('hcl'):
+                for rank, entry in enumerate(coop.get('hcTop3') or []):
+                    if rank < len(COOP_TOP3_W) and entry.get('seat') == seat:
+                        r += COOP_TOP3_W[rank]
         return r
     s = survived(real)
     R = SURV * s * (s + 1) / (N * (N + 1)) + FA * real['fa'] + HC * real['hc']
